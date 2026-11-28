@@ -28,10 +28,10 @@ Java_com_videotranslation_ai_WhisperNative_transcribe(JNIEnv *env, jclass, jfloa
     if (n <= 0) return env->NewStringUTF("[]");
     std::vector<float> pcm((size_t)n);
     env->GetFloatArrayRegion(samples, 0, n, pcm.data());
-    const char *lang = env->GetStringUTFChars(language, nullptr);
+    const char *lang = env->GetStringUTFChars(language, nullptr);\n    const char *language_arg = (lang && std::string(lang) != "auto") ? lang : nullptr;
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = 2;
-    params.language = lang ? lang : "en";
+    params.language = language_arg;
     params.translate = translate == JNI_TRUE;
     params.print_progress = false;
     params.print_realtime = false;
