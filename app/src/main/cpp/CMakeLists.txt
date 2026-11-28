@@ -22,4 +22,4 @@ target_include_directories(vta_whisper PRIVATE
     ${WHISPER_CPP_DIR}/ggml/include
 )
 find_library(log-lib log)
-target_link_libraries(vta_whisper PRIVATE whisper ${log-lib android)
+target_link_libraries(vta_whisper PRIVATE whisper ${log-lib} android)
