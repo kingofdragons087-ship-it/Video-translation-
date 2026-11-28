@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0b10">
+  <title>Video Translation — English SRT</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="page">
+    <header class="top">
+      <div class="brand-mark">VT</div>
+      <div><div class="brand">VIDEO <span>TRANSLATION</span></div><p class="tag">AI subtitle extractor</p></div>
+      <div class="badge">WHISPER AI</div>
+    </header>
+    <section class="intro">
+      <div class="eyebrow">AUDIO · VIDEO · SUBTITLES</div>
+      <h1>Turn speech into<br><span>English subtitles.</span></h1>
+      <p>Upload your video or audio. AI recognizes the speech, translates it into English, and creates a timed SRT file.</p>
+    </section>
+    <section class="panel">
+      <label class="upload-box" id="dropZone" for="fileInput">
+        <div class="upload-icon" aria-hidden="true">↑</div>
+        <strong>Upload an audio or video file</strong>
+        <span>Tap to browse your files</span>
+        <small>MP4 · MKV · MOV · MP3 · WAV · M4A</small>
+        <input id="fileInput" type="file" accept="video/*,audio/*,.mkv,.avi,.flac,.ogg,.wma">
+      </label>
+      <div id="fileInfo" class="file-info hidden">
+        <div class="file-icon">FILE</div>
+        <div class="file-meta"><strong id="fileName"></strong><span id="fileSize"></span></div>
+        <button id="removeFile" class="remove" type="button" aria-label="Remove file">×</button>
+      </div>
+      <div class="language-row">
+        <div><label for="targetLanguage">Subtitle language</label><p>Whisper speech translation target</p></div>
+        <div class="language-select"><span>🇬🇧</span><select id="targetLanguage" aria-label="Target language"><option value="en" selected>English</option></select></div>
+      </div>
+      <button id="extractBtn" class="extract" disabled><span class="button-label">Extract English SRT</span><span class="arrow">→</span></button>
+      <div id="progress" class="progress hidden"><div class="spinner"></div><div><strong>AI is processing your file</strong><p>Speech recognition and subtitle timing. Large files can take a while.</p></div></div>
+      <div id="error" class="error hidden"></div>
+      <div class="note"><span class="note-dot"></span> English is the first supported translation target. Your uploaded file is removed from the server after processing.</div>
+    </section>
+    <footer>Powered by <strong>OpenAI Whisper</strong> · Timed subtitle output</footer>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
