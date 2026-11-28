@@ -1,6 +1,9 @@
 package com.videotranslation.ai
 
 import android.content.ContentResolver
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -12,10 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,179 +29,270 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
+import org.json.JSONArray
+import java.io.File
 import java.net.URL
-import java.util.UUID
+import java.util.Locale
 
-private val Ink = Color(0xFF090D18)
-private val Panel = Color(0xFF141C2C)
-private val Accent = Color(0xFF8B7CFF)
-private val TextMain = Color(0xFFF3F5FA)
-private val TextMuted = Color(0xFF9BA8BD)
+private val Bg = Color(0xFF090D18)
+private val Panel = Color(0xFF151E30)
+private val Purple = Color(0xFF8C7BFF)
+private val White = Color(0xFFF4F6FB)
+private val Muted = Color(0xFF9AA8BF)
+private const val MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"
+private const val MODEL_FILE = "ggml-tiny.bin"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { VideoTranslationScreen(contentResolver) }
+        setContent { OfflineTranslationScreen(contentResolver, filesDir) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VideoTranslationScreen(resolver: ContentResolver) {
+private fun OfflineTranslationScreen(resolver: ContentResolver, filesDir: File) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { context.getSharedPreferences("vtai", 0) }
-    var server by remember { mutableStateOf(prefs.getString("server", "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000") }
-    var showSettings by remember { mutableStateOf(false) }
-    var fileUri by remember { mutableStateOf<Uri?>(null) }
-    var fileName by remember { mutableStateOf("") }
+    val modelFile = remember { File(File(filesDir, "models"), MODEL_FILE) }
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Ready to extract subtitles.") }
-    var resultSrt by remember { mutableStateOf<ByteArray?>(null) }
-    var outputName by remember { mutableStateOf("subtitle.en.srt") }
+    var downloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var status by remember { mutableStateOf(if (modelFile.exists()) "Model downloaded. Ready to work offline." else "Download the AI model once to use offline.") }
+    var srt by remember { mutableStateOf<String?>(null) }
+    var outName by remember { mutableStateOf("subtitles.en.srt") }
     val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            fileUri = uri
-            fileName = queryName(resolver, uri) ?: "selected_media"
-            resultSrt = null
-            message = "File selected. Ready to process."
+            selectedUri = uri
+            selectedName = displayName(resolver, uri) ?: "media"
+            srt = null
+            status = "File selected."
         }
     }
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        if (uri != null && resultSrt != null) {
-            scope.launch {
-                withContext(Dispatchers.IO) { resolver.openOutputStream(uri)?.use { it.write(resultSrt!!) } }
-                message = "SRT saved successfully."
-            }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        if (uri != null && srt != null) scope.launch {
+            withContext(Dispatchers.IO) { resolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(srt!!) } }
+            status = "Subtitle file saved."
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
-        Box(Modifier.fillMaxSize().background(Ink)) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 20.dp), horizontalAlignment = Alignment.Center) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
-                        Text("VIDEO", color = TextMuted, fontSize = 12.sp, letterSpacing = 3.sp)
-                        Text("TRANSLATION AI", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+    MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
+        Box(Modifier.fillMaxSize().background(Bg)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.Center) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("VIDEO", color = Muted, fontSize = 11.sp, letterSpacing = 4.sp)
+                        Text("TRANSLATION AI", color = White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Settings", tint = TextMuted) }
+                    Text("OFFLINE AI", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-                Spacer(Modifier.height(30.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(28.dp))
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Subtitles, null, tint = Accent, modifier = Modifier.size(54.dp))
-                        Spacer(Modifier.height(10.dp))
-                        Text("AI Subtitle Extractor", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text("Convert speech into timed English SRT subtitles", color = TextMuted, fontSize = 13.sp)
-                        Spacer(Modifier.height(24.dp))
-                        OutlinedButton(onClick = { picker.launch(arrayOf("video/*", "audio/*")) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                            Icon(Icons.Default.CloudUpload, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (fileName.isBlank()) "Choose video or audio" else "Choose another file")
-                        }
-                        if (fileName.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(fileName, color = TextMain, fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.height(20.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Target language", color = TextMuted, modifier = Modifier.weight(1f))
-                            Surface(color = Color(0xFF252E43), shape = RoundedCornerShape(10.dp)) {
-                                Text("English", color = TextMain, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(20.dp))
+                        Icon(Icons.Default.Subtitles, null, tint = Purple, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("Local Whisper Engine", color = White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text("Speech transcription & English translation", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(22.dp))
                         Button(onClick = {
-                            val uri = fileUri
-                            if (uri == null || busy) return@Button
-                            busy = true
-                            message = "Uploading and processing with AI…"
-                            resultSrt = null
+                            downloading = true; downloadProgress = 0f; status = "Downloading model…"
                             scope.launch {
                                 try {
-                                    val data = withContext(Dispatchers.IO) { extractSrt(resolver, uri, fileName, server) }
-                                    resultSrt = data.bytes
-                                    outputName = data.filename
-                                    message = "Subtitles are ready. Save the SRT file."
+                                    withContext(Dispatchers.IO) {
+                                        modelFile.parentFile?.mkdirs()
+                                        downloadModel(modelFile) { p -> downloadProgress = p }
+                                    }
+                                    status = "Model installed. You can now use the app offline."
                                 } catch (e: Exception) {
-                                    message = e.message ?: "Failed to process file."
+                                    modelFile.delete()
+                                    status = "Download failed: ${e.message ?: "network error"}"
+                                } finally { downloading = false }
+                            }
+                        }, enabled = !downloading && !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp))
+                            Text(if (modelFile.exists()) "Download / Replace model (Tiny)" else "Download AI model (Tiny)")
+                        }
+                        if (downloading) {
+                            Spacer(Modifier.height(10.dp))
+                            LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth())
+                            Text("${(downloadProgress * 100).toInt()}%", color = Muted, fontSize = 12.sp)
+                        }
+                        Text(if (modelFile.exists()) "Model ready • about 75 MB" else "First download requires internet • about 75 MB", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(22.dp))
+                        OutlinedButton(onClick = { picker.launch(arrayOf("video/*", "audio/*")) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp))
+                            Text(if (selectedName.isBlank()) "Choose video or audio" else "Select another file")
+                        }
+                        if (selectedName.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp)); Text(selectedName, color = White, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Button(onClick = {
+                            val uri = selectedUri ?: return@Button
+                            if (busy || downloading || !modelFile.exists()) return@Button
+                            busy = true; srt = null; status = "Decoding audio…"
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        check(WhisperNative.loadModel(modelFile.absolutePath)) { "Whisper model failed to load" }
+                                        val audio = decodeAudioTo16kMono(resolver, uri)
+                                        status = "AI is transcribing / translating…"
+                                        val json = WhisperNative.transcribe(audio, "auto", true)
+                                        WhisperNative.unload()
+                                        val subtitles = parseSegments(json)
+                                        makeSrt(subtitles)
+                                    }
+                                    srt = result
+                                    outName = selectedName.substringBeforeLast('.', selectedName).ifBlank { "subtitles" } + ".en.srt"
+                                    status = "Finished. Save the SRT file."
+                                } catch (e: Exception) {
+                                    runCatching { WhisperNative.unload() }
+                                    status = e.message ?: "Processing failed"
                                 } finally { busy = false }
                             }
-                        }, enabled = fileUri != null && !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
-                            Text("Extract English SRT", fontWeight = FontWeight.Bold)
+                        }, enabled = selectedUri != null && modelFile.exists() && !busy && !downloading, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(12.dp)) {
+                            Text("Transcribe / Translate to English", fontWeight = FontWeight.Bold)
                         }
-                        if (busy) {
-                            Spacer(Modifier.height(18.dp))
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Text(message, color = if (resultSrt != null) Color(0xFF69D7A5) else TextMuted, fontSize = 13.sp)
-                        if (resultSrt != null) {
+                        if (busy) { Spacer(Modifier.height(12.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        Spacer(Modifier.height(12.dp))
+                        Text(status, color = if (srt != null) Color(0xFF70D9A7) else Muted, fontSize = 12.sp)
+                        if (srt != null) {
                             Spacer(Modifier.height(12.dp))
-                            Button(onClick = { saveLauncher.launch(outputName) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                                Icon(Icons.Default.CheckCircle, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Save SRT")
-                            }
+                            Button(onClick = { saver.launch(outName) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Save .SRT") }
                         }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                Text("Supported: video and audio files • English subtitles", color = TextMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                Text("AI processing requires a configured server", color = TextMuted, fontSize = 12.sp)
-            }
-            if (showSettings) {
-                AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("AI Server") }, text = {
-                    Column {
-                        Text("Enter the URL of the Whisper server.", fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Server URL") }, singleLine = true)
-                    }
-                }, confirmButton = { TextButton(onClick = { prefs.edit().putString("server", server.trim().trimEnd('/')).apply(); server = server.trim().trimEnd('/'); showSettings = false }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
+                Spacer(Modifier.height(18.dp))
+                Text("No server • No subscription • Local AI", color = Muted, fontSize = 12.sp)
+                Text("Internet is only needed to download the model.", color = Muted, fontSize = 11.sp)
             }
         }
     }
 }
 
-private data class SrtResult(val bytes: ByteArray, val filename: String)
-
-private fun queryName(resolver: ContentResolver, uri: Uri): String? = resolver.query(uri, null, null, null, null)?.use { cursor ->
-    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-    if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+private fun downloadModel(target: File, progress: (Float) -> Unit) {
+    val temp = File(target.parentFile, target.name + ".download")
+    val connection = URL(MODEL_URL).openConnection().apply { connectTimeout = 20000; readTimeout = 60000 }
+    connection.connect()
+    val total = connection.contentLengthLong
+    connection.getInputStream().use { input ->
+        temp.outputStream().buffered().use { output ->
+            val buffer = ByteArray(64 * 1024)
+            var read: Int
+            var done = 0L
+            while (input.read(buffer).also { read = it } != -1) {
+                output.write(buffer, 0, read); done += read
+                if (total > 0) progress((done.toFloat() / total).coerceIn(0f, 1f))
+            }
+        }
+    }
+    check(temp.length() > 10_000_000) { "Downloaded model file appears incomplete." }
+    check(temp.renameTo(target)) { "Unable to install model file." }
 }
 
-private fun extractSrt(resolver: ContentResolver, uri: Uri, originalName: String, server: String): SrtResult {
-    val boundary = "Boundary-${UUID.randomUUID()}"
-    val connection = (URL(server.trimEnd('/') + "/api/extract").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = 30000
-        readTimeout = 60 * 60 * 1000
-        doOutput = true
-        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+private data class Segment(val start: Double, val end: Double, val text: String)
+private fun parseSegments(json: String): List<Segment> {
+    val arr = JSONArray(json)
+    return (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        Segment(o.optDouble("start"), o.optDouble("end"), o.optString("text").trim())
+    }.filter { it.text.isNotBlank() }
+}
+private fun makeSrt(segments: List<Segment>): String = segments.mapIndexed { index, seg ->
+    "${index + 1}\n${srtTime(seg.start)} --> ${srtTime(seg.end)}\n${seg.text}\n"
+}.joinToString("\n")
+private fun srtTime(sec: Double): String {
+    val ms = (sec.coerceAtLeast(0.0) * 1000).toLong()
+    return String.format(Locale.US, "%02d:%02d:%02d,%03d", ms / 3600000, (ms / 60000) % 60, (ms / 1000) % 60, ms % 1000)
+}
+
+private fun displayName(resolver: ContentResolver, uri: Uri): String? = resolver.query(uri, null, null, null, null)?.use { c ->
+    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+}
+
+/**
+ * Android MediaCodec decode path for supported container/codecs, with mono mixdown
+ * and linear resampling to the 16kHz PCM format required by Whisper.
+ */
+private fun decodeAudioTo16kMono(resolver: ContentResolver, uri: Uri): FloatArray {
+    val extractor = MediaExtractor()
+    val pfd = resolver.openFileDescriptor(uri, "r") ?: error("Cannot open media")
+    extractor.setDataSource(pfd.fileDescriptor); pfd.close()
+    val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+        ?: error("No audio track found in this file")
+    extractor.selectTrack(track)
+    val format = extractor.getTrackFormat(track)
+    val mime = format.getString(MediaFormat.KEY_MIME) ?: error("Unknown audio format")
+    val codec = MediaCodec.createDecoderByType(mime)
+    codec.configure(format, null, null, 0); codec.start()
+    val decoded = ArrayList<Float>(1024 * 1024)
+    var sourceRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    var sourceChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+    var inputDone = false; var outputDone = false
+    val info = MediaCodec.BufferInfo()
+    try {
+        while (!outputDone) {
+            if (!inputDone) {
+                val inputIndex = codec.dequeueInputBuffer(10000)
+                if (inputIndex >= 0) {
+                    val buffer = codec.getInputBuffer(inputIndex) ?: error("Decoder input buffer missing")
+                    buffer.clear()
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, extractor.sampleFlags)
+                        extractor.advance()
+                    }
+                }
+            }
+            val outIndex = codec.dequeueOutputBuffer(info, 10000)
+            if (outIndex >= 0) {
+                val out = codec.getOutputBuffer(outIndex)
+                if (info.size > 0 && out != null) {
+                    val outFmt = codec.outputFormat
+                    sourceRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    sourceChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    out.position(info.offset); out.limit(info.offset + info.size)
+                    val bytes = ByteArray(info.size); out.get(bytes)
+                    var i = 0
+                    while (i + 1 < bytes.size) {
+                        var sum = 0f
+                        for (ch in 0 until sourceChannels) {
+                            val offset = i + ch * 2
+                            if (offset + 1 < bytes.size) {
+                                val value = ((bytes[offset].toInt() and 0xff) or (bytes[offset + 1].toInt() shl 8)).toShort()
+                                sum += value / 32768f
+                            }
+                        }
+                        decoded.add(sum / sourceChannels)
+                        i += sourceChannels * 2
+                    }
+                }
+                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                codec.releaseOutputBuffer(outIndex, false)
+            } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val outFmt = codec.outputFormat
+                sourceRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                sourceChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            }
+        }
+    } finally {
+        runCatching { codec.stop() }; codec.release(); extractor.release()
     }
-    val output = connection.outputStream
-    output.write("--$boundary\r\nContent-Disposition: form-data; name=\"target_language\"\r\n\r\nen\r\n".toByteArray())
-    val safeName = originalName.replace("\"", "_").replace("\r", "").replace("\n", "")
-    output.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\nContent-Type: application/octet-stream\r\n\r\n".toByteArray())
-    resolver.openInputStream(uri)?.use { input ->
-        val buffer = ByteArray(8192)
-        while (true) { val n = input.read(buffer); if (n < 0) break; output.write(buffer, 0, n) }
-    } ?: error("Cannot open selected file.")
-    output.write("\r\n--$boundary--\r\n".toByteArray())
-    output.flush()
-    output.close()
-    val code = connection.responseCode
-    if (code !in 200..299) {
-        val err = connection.errorStream?.bufferedReader()?.readText().orEmpty()
-        connection.disconnect()
-        error("Server error $code: ${err.take(500)}")
+    check(decoded.isNotEmpty()) { "No decoded audio data" }
+    if (sourceRate == 16000) return decoded.toFloatArray()
+    val outCount = (decoded.size.toLong() * 16000 / sourceRate).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val resampled = FloatArray(outCount)
+    val scale = sourceRate.toDouble() / 16000.0
+    for (i in resampled.indices) {
+        val pos = i * scale; val a = pos.toInt().coerceIn(0, decoded.lastIndex); val b = (a + 1).coerceAtMost(decoded.lastIndex)
+        val f = (pos - a).toFloat()
+        resampled[i] = decoded[a] * (1 - f) + decoded[b] * f
     }
-    val bytes = connection.inputStream.use { it.readBytes() }
-    val disposition = connection.getHeaderField("Content-Disposition").orEmpty()
-    val filename = Regex("filename=?\"?([^;\"\r\n]+)\"?", RegexOption.IGNORE_CASE).find(disposition)?.groupValues?.get(1)?.trim() ?: originalName.substringBeforeLast('.', originalName) + ".en.srt"
-    connection.disconnect()
-    return SrtResult(bytes, filename)
+    return resampled
 }
