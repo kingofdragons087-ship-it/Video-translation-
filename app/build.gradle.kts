@@ -14,6 +14,17 @@ android {
         versionName = "1.0.0"
     }
     buildFeatures { compose = true }
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+    defaultConfig {
+        externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
 }
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
