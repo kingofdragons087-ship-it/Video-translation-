@@ -1,0 +1,14 @@
+services:
+  video-translation:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      WHISPER_MODEL: small
+      MAX_UPLOAD_MB: 500
+    volumes:
+      - whisper-models:/root/.cache/whisper
+    restart: unless-stopped
+
+volumes:
+  whisper-models:
